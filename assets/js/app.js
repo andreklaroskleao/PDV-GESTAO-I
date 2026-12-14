@@ -400,11 +400,19 @@ function setScreen(isAuthenticated) {
   if (!els.loginScreen || !els.appScreen) return;
   els.loginScreen.classList.toggle('active', !isAuthenticated);
   els.appScreen.classList.toggle('active', isAuthenticated);
+
+  if (!isAuthenticated) {
+    document.body.classList.remove('pos-workspace', 'pos-focus-mode');
+    if (document.fullscreenElement) document.exitFullscreen?.().catch(() => {});
+  } else {
+    document.body.classList.toggle('pos-workspace', state.activeTab === 'sales');
+  }
 }
 
 function activateTab(tab) {
   if (!tabEls[tab]) tab = 'dashboard';
   state.activeTab = tab;
+  document.body.classList.toggle('pos-workspace', tab === 'sales');
 
   document.querySelectorAll('.tab-panel').forEach((panel) => {
     panel.classList.remove('active');
