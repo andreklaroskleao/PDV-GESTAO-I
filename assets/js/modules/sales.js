@@ -18,6 +18,7 @@ export function createSalesModule(ctx) {
 
   let saleFilters = { customer: '', paymentMethod: '', dateFrom: '', dateTo: '' };
   let keyboardBound = false;
+  let fullscreenStateBound = false;
   let isFinishingSale = false;
   let searchTerm = '';
 
@@ -27,6 +28,60 @@ export function createSalesModule(ctx) {
       input.focus();
       input.select?.();
     }
+  }
+
+  function syncFullscreenButton() {
+    const button = tabEls.sales?.querySelector('#pos-fullscreen-btn');
+    if (!button) return;
+
+    const active = document.body.classList.contains('pos-focus-mode');
+    button.setAttribute('aria-pressed', String(active));
+    button.querySelector('[data-fullscreen-label]')?.replaceChildren(
+      document.createTextNode(active ? 'Sair da tela cheia' : 'Tela cheia')
+    );
+    button.title = active ? 'Voltar para a tela normal' : 'Expandir o PDV para tela cheia';
+  }
+
+  function bindFullscreenButton() {
+    const button = tabEls.sales?.querySelector('#pos-fullscreen-btn');
+    if (!button) return;
+
+    button.addEventListener('click', async () => {
+      const appScreen = document.getElementById('app-screen');
+      const active = document.body.classList.contains('pos-focus-mode');
+
+      if (active) {
+        document.body.classList.remove('pos-focus-mode');
+        if (document.fullscreenElement) {
+          try {
+            await document.exitFullscreen();
+          } catch (error) {
+            console.warn('Não foi possível sair da tela cheia do navegador.', error);
+          }
+        }
+      } else {
+        document.body.classList.add('pos-focus-mode');
+        if (typeof appScreen?.requestFullscreen === 'function') {
+          try {
+            await appScreen.requestFullscreen();
+          } catch (error) {
+            showToast('O modo de foco foi ativado. Use o botão novamente para sair.', 'info');
+          }
+        }
+      }
+
+      syncFullscreenButton();
+    });
+
+    if (!fullscreenStateBound) {
+      document.addEventListener('fullscreenchange', () => {
+        if (!document.fullscreenElement) document.body.classList.remove('pos-focus-mode');
+        syncFullscreenButton();
+      });
+      fullscreenStateBound = true;
+    }
+
+    syncFullscreenButton();
   }
 
   function getActiveProducts() {
@@ -149,20 +204,34 @@ export function createSalesModule(ctx) {
   }
 
   function updateSaleSummary() {
-    const { subtotal, discount, total, change } = calculateCartTotal();
+    const { subtotal, discount, total, amountPaid, change } = calculateCartTotal();
 
     const subtotalEl = tabEls.sales.querySelector('#sale-subtotal');
     const discountEl = tabEls.sales.querySelector('#sale-discount-view');
     const totalEl = tabEls.sales.querySelector('#sale-total');
     const changeEl = tabEls.sales.querySelector('#sale-change');
     const countEl = tabEls.sales.querySelector('#sale-items-count');
+    const countLabelEl = tabEls.sales.querySelector('#sale-items-label');
     const discountHintEl = tabEls.sales.querySelector('#sale-discount-hint');
+    const statusEl = tabEls.sales.querySelector('.sale-summary-status');
 
     if (subtotalEl) subtotalEl.textContent = currency(subtotal);
     if (discountEl) discountEl.textContent = currency(discount);
     if (totalEl) totalEl.textContent = currency(total);
     if (changeEl) changeEl.textContent = currency(change);
-    if (countEl) countEl.textContent = String((state.cart || []).length);
+    const itemCount = (state.cart || []).length;
+    if (countEl) countEl.textContent = String(itemCount);
+    if (countLabelEl) countLabelEl.textContent = itemCount === 1 ? 'item' : 'itens';
+    if (statusEl) {
+      const amountDue = Math.max(0, total - amountPaid);
+      statusEl.textContent = total <= 0.005
+        ? 'Aguardando itens'
+        : amountDue > 0.005
+          ? `Falta ${currency(amountDue)}`
+          : change > 0.005
+            ? `Troco ${currency(change)}`
+            : 'Valor recebido';
+    }
     if (discountHintEl) {
       const policy = getDiscountPolicy(subtotal);
       discountHintEl.textContent = policy.unrestricted
@@ -757,6 +826,12 @@ export function createSalesModule(ctx) {
       }
 
       if (event.key === 'Escape') {
+        if (document.fullscreenElement) return;
+        if (document.body.classList.contains('pos-focus-mode')) {
+          event.preventDefault();
+          tabEls.sales.querySelector('#pos-fullscreen-btn')?.click();
+          return;
+        }
         event.preventDefault();
         tabEls.sales.querySelector('#clear-cart-btn')?.click();
       }
@@ -1626,54 +1701,43 @@ export function createSalesModule(ctx) {
     <div class="sales-compact-page">
       <div class="sales-compact-grid">
         <div class="sales-compact-left">
-          <div class="panel sale-customer-panel">
-            <div class="section-header">
-              <div>
-                <h2>Vendas</h2>
-                <span class="muted">Fluxo rápido para operador de caixa</span>
-              </div>
-              <div class="form-actions">
-                <div class="badge">${(state.cart || []).length} item(ns)</div>
-                <button class="btn btn-secondary" type="button" id="sale-open-history-btn">Histórico de vendas</button>
-              </div>
+          <div class="sale-pos-toolbar">
+            <div class="sale-pos-brand">
+              <img class="brand-mark" src="./assets/icons/gestao-v-mark.svg" alt="" />
+              <strong>PDV</strong>
             </div>
-
-            <div class="sale-top-row">
-              <label>
-                Cliente
-                <input id="sale-customer-name" type="text" value="" placeholder="Deixe em branco para cliente não identificado" />
-              </label>
-
-              <label style="display:flex; align-items:center; gap:8px; min-height:36px;">
-                <input id="sale-include-cpf" type="checkbox" style="width:auto;" />
-                <span>Inserir CPF no cupom</span>
-              </label>
-            </div>
-
-            <label id="sale-cpf-wrap" style="display:none; margin-top:8px;">
-              CPF
-              <input id="sale-customer-cpf" type="text" placeholder="Digite o CPF do cliente" />
+            <label class="sale-customer-field" for="sale-customer-name">
+              <span class="sale-field-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.2"/><path d="M5 20a7 7 0 0 1 14 0"/></svg></span>
+              <input id="sale-customer-name" type="text" value="" placeholder="Cliente não identificado" aria-label="Cliente opcional" autocomplete="off" />
             </label>
-
-            <div class="sale-client-actions">
-              <button class="btn btn-secondary" type="button" id="sale-select-client-btn">Selecionar cliente</button>
-              <button class="btn btn-secondary" type="button" id="sale-clear-client-btn">Limpar cliente</button>
-            </div>
+            <button class="btn btn-secondary sale-tool-button" type="button" id="sale-select-client-btn">Selecionar cliente</button>
+            <button class="btn btn-secondary sale-tool-button sale-clear-client-button" type="button" id="sale-clear-client-btn" aria-label="Limpar cliente" title="Limpar cliente">Limpar</button>
+            <button class="btn btn-secondary sale-tool-button sale-history-button" type="button" id="sale-open-history-btn">Histórico</button>
+            <button class="btn btn-secondary sale-tool-button sale-fullscreen-button" type="button" id="pos-fullscreen-btn" aria-pressed="false" title="Expandir o PDV para tela cheia">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 4H4v4m12-4h4v4M4 16v4h4m12-4v4h-4"/></svg>
+              <span data-fullscreen-label>Tela cheia</span>
+            </button>
+            <label class="sale-cpf-check" for="sale-include-cpf">
+              <input id="sale-include-cpf" type="checkbox" />
+              <span>CPF</span>
+            </label>
+            <label id="sale-cpf-wrap" class="sale-cpf-field" style="display:none;">
+              CPF
+              <input id="sale-customer-cpf" type="text" placeholder="000.000.000-00" inputmode="numeric" />
+            </label>
           </div>
 
           <div class="panel sale-search-panel">
-            <div class="section-header">
-              <div>
-                <h3>Adicionar produtos</h3>
-                <span class="muted">Use nome ou código de barras</span>
-              </div>
-              <span class="muted">Atalho: F2</span>
+            <div class="sale-search-heading">
+              <strong>Buscar produto</strong>
+              <span class="sale-shortcut-hint">F2</span>
             </div>
 
             <input
               id="sale-product-search"
               type="text"
-              placeholder="Digite nome do produto ou código de barras"
+              placeholder="Nome ou código de barras"
+              aria-label="Buscar produto por nome ou código de barras"
               autocomplete="off"
               value="${escapeHtml(searchTerm)}"
             />
@@ -1685,9 +1749,8 @@ export function createSalesModule(ctx) {
             <div class="section-header">
               <div>
                 <h3>Carrinho</h3>
-                <span class="muted">Itens adicionados à venda</span>
               </div>
-              <span class="muted"><span id="sale-items-count">${state.cart.length}</span> item(ns)</span>
+              <span class="sale-cart-count"><span id="sale-items-count">${state.cart.length}</span> <span id="sale-items-label">${state.cart.length === 1 ? 'item' : 'itens'}</span></span>
             </div>
 
             <div id="sale-cart-items" class="panel-scroll sale-cart-items-v3"></div>
@@ -1699,29 +1762,29 @@ export function createSalesModule(ctx) {
             <div class="section-header">
               <div>
                 <h3>Resumo da venda</h3>
-                <span class="muted">Valores e fechamento</span>
               </div>
+              <span class="sale-summary-status" role="status" aria-live="polite" aria-atomic="true">Aguardando itens</span>
             </div>
 
-            <div class="form-grid sale-summary-grid">
-              <div style="grid-column:1 / -1;">
-                <div class="section-header" style="margin-bottom:6px;">
-                  <strong>Formas de pagamento</strong>
-                  <button class="btn btn-secondary" type="button" id="sale-add-payment-btn">Adicionar forma</button>
+            <div class="sale-summary-grid">
+              <div class="sale-payment-group">
+                <div class="sale-payment-heading">
+                  <strong>Pagamento</strong>
+                  <button class="btn btn-secondary" type="button" id="sale-add-payment-btn">+ Forma</button>
                 </div>
                 <div id="sale-payment-lines">${paymentLinesMarkup}</div>
               </div>
 
-              <label>
+              <label class="sale-discount-field">
                 Desconto
                 <input name="discount" type="number" step="0.01" min="0" value="0" />
                 <span id="sale-discount-hint" class="muted sale-discount-hint"></span>
               </label>
 
-              <label style="grid-column:1 / -1;">
-                Observações
+              <details class="sale-notes-collapsible">
+                <summary>Adicionar observação <span>Opcional</span></summary>
                 <textarea name="notes" placeholder="Observações da venda"></textarea>
-              </label>
+              </details>
             </div>
 
             <div class="summary-box">
@@ -1731,7 +1794,7 @@ export function createSalesModule(ctx) {
               <div class="summary-line"><span>Troco</span><strong id="sale-change">${currency(change)}</strong></div>
             </div>
 
-            <div class="form-actions sale-summary-actions" style="display:grid; grid-template-columns:1fr; gap:8px;">
+            <div class="form-actions sale-summary-actions">
               <button class="btn btn-primary" type="button" id="finish-sale-btn">Finalizar venda</button>
               <button class="btn btn-secondary" type="button" id="clear-cart-btn">Limpar carrinho</button>
             </div>
@@ -1778,6 +1841,7 @@ export function createSalesModule(ctx) {
   `;
 
   const searchInput = tabEls.sales.querySelector('#sale-product-search');
+  bindFullscreenButton();
 
   searchInput?.addEventListener('input', (event) => {
     searchTerm = event.currentTarget.value || '';
